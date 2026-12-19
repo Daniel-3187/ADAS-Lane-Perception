@@ -1,0 +1,23 @@
+# Python environment
+lane_env/
+venv/
+__pycache__/
+*.pyc
+
+# Dataset
+dataset/raw/
+dataset/frames/
+
+# Generated results
+results/
+
+# Vivado generated files
+*.runs/
+*.cache/
+*.hw/
+*.sim/
+*.jou
+*.log
+
+# VS Code
+.vscode/
