@@ -1,110 +1,121 @@
+module sobel(
+    input wire clk,
+    input wire rst,
 
-`timescale 1ns/1ps
+    input wire [71:0] window_data,
+    input wire window_valid,
 
-module sobel_tb;
+    output reg [10:0] magnitude,
+    output reg [1:0] direction,
+    output reg valid_out
+);
 
-    reg clk = 0;
-    reg rst = 1;
+    // Extract the 3x3 pixel window
+    wire [7:0] p00 = window_data[71:64];
+    wire [7:0] p01 = window_data[63:56];
+    wire [7:0] p02 = window_data[55:48];
 
-    reg [71:0] window_data = 0;
-    reg window_valid = 0;
+    wire [7:0] p10 = window_data[47:40];
+    wire [7:0] p11 = window_data[39:32];
+    wire [7:0] p12 = window_data[31:24];
 
-    wire [10:0] magnitude;
-    wire [1:0] direction;
-    wire valid_out;
+    wire [7:0] p20 = window_data[23:16];
+    wire [7:0] p21 = window_data[15:8];
+    wire [7:0] p22 = window_data[7:0];
 
-    integer errors = 0;
+    // Signed gradient calculations
+    reg signed [11:0] gx_calc;
+    reg signed [11:0] gy_calc;
 
-    sobel dut (
-        .clk(clk),
-        .rst(rst),
-        .window_data(window_data),
-        .window_valid(window_valid),
-        .magnitude(magnitude),
-        .direction(direction),
-        .valid_out(valid_out)
-    );
+    reg [11:0] abs_gx;
+    reg [11:0] abs_gy;
 
-    always #5 clk = ~clk;
+    reg [23:0] gy_x1000;
+    reg [23:0] gx_x1000;
+    reg [23:0] gy_x414;
+    reg [23:0] gx_x414;
 
-    task test_window;
-        input [71:0] test_data;
-        input [10:0] expected_magnitude;
-        input [1:0] expected_direction;
-        input [8*24-1:0] test_name;
-        begin
-            @(negedge clk);
-            window_data = test_data;
-            window_valid = 1;
+    reg [11:0] magnitude_calc;
+    reg [1:0] direction_calc;
 
-            @(negedge clk);
-            window_valid = 0;
+    always @(*) begin
 
-            #1;
+        // Horizontal Sobel gradient (Gx)
+        gx_calc =
+              -$signed({4'b0000, p00})
+              + $signed({4'b0000, p02})
+              - ($signed({4'b0000, p10}) <<< 1)
+              + ($signed({4'b0000, p12}) <<< 1)
+              - $signed({4'b0000, p20})
+              + $signed({4'b0000, p22});
 
-            if (valid_out !== 1'b1) begin
-                $display("FAIL: %0s - valid_out not asserted", test_name);
-                errors = errors + 1;
-            end
-            else if (magnitude !== expected_magnitude ||
-                     direction !== expected_direction) begin
-                $display("FAIL: %0s", test_name);
-                $display("Expected magnitude=%0d direction=%0d",
-                         expected_magnitude, expected_direction);
-                $display("Actual   magnitude=%0d direction=%0d",
-                         magnitude, direction);
-                errors = errors + 1;
-            end
-            else begin
-                $display("PASS: %0s | Magnitude=%0d Direction=%0d",
-                         test_name, magnitude, direction);
+        // Vertical Sobel gradient (Gy)
+        gy_calc =
+              $signed({4'b0000, p00})
+              + ($signed({4'b0000, p01}) <<< 1)
+              + $signed({4'b0000, p02})
+              - $signed({4'b0000, p20})
+              - ($signed({4'b0000, p21}) <<< 1)
+              - $signed({4'b0000, p22});
+
+        // Absolute gradient values
+        if (gx_calc < 0)
+            abs_gx = -gx_calc;
+        else
+            abs_gx = gx_calc;
+
+        if (gy_calc < 0)
+            abs_gy = -gy_calc;
+        else
+            abs_gy = gy_calc;
+
+        // Approximate gradient magnitude
+        magnitude_calc = abs_gx + abs_gy;
+
+        // Direction comparison
+        gy_x1000 = abs_gy * 1000;
+        gx_x1000 = abs_gx * 1000;
+
+        gy_x414 = abs_gy * 414;
+        gx_x414 = abs_gx * 414;
+
+        // Direction encoding:
+        // 0 = 0 degrees
+        // 1 = 45 degrees
+        // 2 = 90 degrees
+        // 3 = 135 degrees
+
+        if (abs_gx == 0 && abs_gy == 0)
+            direction_calc = 2'd0;
+
+        else if (gy_x1000 < gx_x414)
+            direction_calc = 2'd0;
+
+        else if (gy_x414 > gx_x1000)
+            direction_calc = 2'd2;
+
+        else if ((gx_calc < 0) == (gy_calc < 0))
+            direction_calc = 2'd1;
+
+        else
+            direction_calc = 2'd3;
+    end
+
+    // Register outputs
+    always @(posedge clk) begin
+        if (rst) begin
+            magnitude <= 0;
+            direction <= 0;
+            valid_out <= 0;
+        end
+        else begin
+            valid_out <= window_valid;
+
+            if (window_valid) begin
+                magnitude <= magnitude_calc[10:0];
+                direction <= direction_calc;
             end
         end
-    endtask
-
-    initial begin
-
-        repeat (3) @(negedge clk);
-        rst = 0;
-
-        // Test 1: Vertical intensity edge
-        // Gx = 1020, Gy = 0
-        test_window({
-            8'd0, 8'd0, 8'd255,
-            8'd0, 8'd0, 8'd255,
-            8'd0, 8'd0, 8'd255
-        }, 11'd1020, 2'd0, "Vertical edge");
-
-        // Test 2: Horizontal intensity edge
-        // Gx = 0, Gy = -1020
-        test_window({
-            8'd0, 8'd0, 8'd0,
-            8'd0, 8'd0, 8'd0,
-            8'd255, 8'd255, 8'd255
-        }, 11'd1020, 2'd2, "Horizontal edge");
-
-        // Test 3: Uniform image
-        test_window({
-            8'd100, 8'd100, 8'd100,
-            8'd100, 8'd100, 8'd100,
-            8'd100, 8'd100, 8'd100
-        }, 11'd0, 2'd0, "Uniform image");
-
-        // Test 4: Diagonal edge
-        test_window({
-            8'd0, 8'd0, 8'd255,
-            8'd0, 8'd255, 8'd255,
-            8'd255, 8'd255, 8'd255
-        }, 11'd1530, 2'd3, "Diagonal edge");
-
-        repeat (2) @(negedge clk);
-
-        if (errors == 0)
-            $display("\nALL SOBEL TESTS PASSED");
-        else
-            $display("\nSOBEL TESTS FAILED: %0d errors", errors);
-
-        $finish;
     end
 
 endmodule
